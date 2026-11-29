@@ -1,9 +1,6 @@
-streamlit
+fastapi
+uvicorn[standard]
+python-multipart
 pandas
-numpy
-plotly
-groq
-langchain
-langchain-groq
 openpyxl
-tabulate
+requests
