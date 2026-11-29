@@ -1,20 +1,35 @@
+"""FastAPI backend for the AI Business Intelligence Platform.
+
+The chatbot uses a locally running Ollama model instead of Groq, so no
+GROQ_API_KEY is required. By default Ollama is expected at
+http://127.0.0.1:11434 and the model is llama3.2:3b.
+"""
+
 import io
+import os
 from typing import Optional
 
 import pandas as pd
+import requests
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+APP_VERSION = "2.0.0"
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
+OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "180"))
 
 app = FastAPI(
     title="AI Business Intelligence API",
-    description="Backend for the Business Intelligence Platform",
-    version="1.0.0",
+    description="FastAPI backend with a local Ollama-powered BI chatbot",
+    version=APP_VERSION,
 )
 
-# CORS is useful if a browser-based frontend calls this API.
+# Local development CORS. Restrict allow_origins to your frontend URL in production.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Restrict this to your frontend domain when deployed.
+    allow_origins=["*"],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -42,14 +57,18 @@ ALIASES = {
     "sales_region": "region",
 }
 
-# Temporary in-memory storage.
-# Data is cleared when the API server restarts.
+# Temporary in-memory storage. Data is cleared when FastAPI restarts.
 business_df: Optional[pd.DataFrame] = None
 
 
-def prepare_data(data: pd.DataFrame) -> pd.DataFrame:
-    """Clean column names and prepare business data."""
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    data_summary: str = Field(default="", max_length=20000)
 
+
+def prepare_data(data: pd.DataFrame) -> pd.DataFrame:
+    """Normalize column names and prepare common business fields."""
+    data = data.copy()
     data.columns = (
         data.columns.astype(str)
         .str.strip()
@@ -58,13 +77,8 @@ def prepare_data(data: pd.DataFrame) -> pd.DataFrame:
         .str.replace(r"[^a-z0-9_]", "", regex=True)
     )
 
-    data = data.rename(
-        columns={
-            column: ALIASES[column]
-            for column in data.columns
-            if column in ALIASES
-        }
-    )
+    rename_map = {column: ALIASES[column] for column in data.columns if column in ALIASES}
+    data = data.rename(columns=rename_map)
 
     if "revenue" not in data.columns:
         raise ValueError(
@@ -77,21 +91,11 @@ def prepare_data(data: pd.DataFrame) -> pd.DataFrame:
         "region": "Unknown",
         "units_sold": 0,
     }
-
     for column, default in defaults.items():
         if column not in data.columns:
             data[column] = default
 
-    numeric_columns = [
-        "revenue",
-        "profit",
-        "cost",
-        "units_sold",
-        "unit_price",
-        "discount_pct",
-    ]
-
-    for column in numeric_columns:
+    for column in ["revenue", "profit", "cost", "units_sold", "unit_price", "discount_pct"]:
         if column in data.columns:
             data[column] = pd.to_numeric(data[column], errors="coerce")
 
@@ -99,90 +103,157 @@ def prepare_data(data: pd.DataFrame) -> pd.DataFrame:
     data["units_sold"] = data["units_sold"].fillna(0)
 
     if "sale_date" in data.columns:
-        data["sale_date"] = pd.to_datetime(
-            data["sale_date"], errors="coerce"
-        )
+        data["sale_date"] = pd.to_datetime(data["sale_date"], errors="coerce")
     else:
         data["sale_date"] = pd.NaT
 
     if "profit" not in data.columns and "cost" in data.columns:
         data["profit"] = data["revenue"] - data["cost"]
-
     if "cost" not in data.columns and "profit" in data.columns:
         data["cost"] = data["revenue"] - data["profit"]
 
     return data
 
 
+def ask_ollama(question: str, data_summary: str) -> str:
+    """Send the user's BI question and data summary to the local Ollama model."""
+    prompt = f"""You are an accurate Business Intelligence Analyst.
+Answer the user's question using only the business data summary below.
+Do not invent values, figures, products, categories, or trends.
+If the summary does not contain enough information, clearly say what is missing.
+Explain calculations and insights in beginner-friendly language.
+When useful, show calculations step by step.
+
+BUSINESS DATA SUMMARY:
+{data_summary or "No business data summary was provided."}
+
+USER QUESTION:
+{question}
+"""
+
+    try:
+        response = requests.post(
+            f"{OLLAMA_BASE_URL}/api/chat",
+            json={
+                "model": OLLAMA_MODEL,
+                "messages": [{"role": "user", "content": prompt}],
+                "stream": False,
+                "options": {"temperature": 0.2},
+            },
+            timeout=OLLAMA_TIMEOUT,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        answer = payload.get("message", {}).get("content", "").strip()
+        if not answer:
+            raise RuntimeError("Ollama returned an empty answer.")
+        return answer
+    except requests.exceptions.ConnectionError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Cannot connect to Ollama. Make sure Ollama is running on this "
+                "computer, then try again. You can test it with: ollama run "
+                f"{OLLAMA_MODEL}"
+            ),
+        ) from exc
+    except requests.exceptions.Timeout as exc:
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                "Ollama took too long to respond. Try a smaller model, or increase "
+                "OLLAMA_TIMEOUT."
+            ),
+        ) from exc
+    except requests.exceptions.HTTPError as exc:
+        detail = "Ollama returned an error."
+        try:
+            error_message = response.json().get("error", "")
+            if error_message:
+                detail = error_message
+        except (ValueError, AttributeError):
+            pass
+        if "not found" in detail.lower() or "pull" in detail.lower():
+            detail = f"Model '{OLLAMA_MODEL}' is not available. Run: ollama pull {OLLAMA_MODEL}"
+        raise HTTPException(status_code=502, detail=detail) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.get("/")
 def home():
     return {
         "message": "AI Business Intelligence API is running",
+        "chatbot_provider": "Ollama (local)",
+        "model": OLLAMA_MODEL,
         "docs": "/docs",
     }
 
 
 @app.get("/health")
 def health():
-    return {"status": "healthy"}
+    """Check the API and whether the Ollama service can be reached."""
+    try:
+        ollama_response = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=5)
+        ollama_response.raise_for_status()
+        models = [item.get("name", "") for item in ollama_response.json().get("models", [])]
+        model_available = any(
+            name == OLLAMA_MODEL or name.startswith(f"{OLLAMA_MODEL}:")
+            for name in models
+        )
+        return {
+            "status": "healthy",
+            "ollama": "connected",
+            "model": OLLAMA_MODEL,
+            "model_available": model_available,
+            "available_models": models,
+        }
+    except requests.RequestException:
+        return {
+            "status": "healthy",
+            "ollama": "disconnected",
+            "model": OLLAMA_MODEL,
+            "model_available": False,
+            "message": "Start Ollama to enable the chatbot.",
+        }
 
 
 @app.post("/upload")
 async def upload_dataset(file: UploadFile = File(...)):
     """Receive and process a CSV or Excel dataset."""
-
     global business_df
-
     filename = (file.filename or "").lower()
     content = await file.read()
 
     try:
         if filename.endswith(".csv"):
             raw_df = pd.read_csv(io.BytesIO(content))
-
         elif filename.endswith((".xlsx", ".xls")):
             raw_df = pd.read_excel(io.BytesIO(content))
-
         else:
-            raise HTTPException(
-                status_code=400,
-                detail="Please upload a CSV or Excel file.",
-            )
+            raise HTTPException(status_code=400, detail="Please upload a CSV or Excel file.")
 
         if raw_df.empty:
-            raise HTTPException(
-                status_code=400,
-                detail="The uploaded dataset is empty.",
-            )
+            raise HTTPException(status_code=400, detail="The uploaded dataset is empty.")
 
         business_df = prepare_data(raw_df)
-
         return {
             "message": "Dataset uploaded successfully",
             "filename": file.filename,
             "rows": int(len(business_df)),
             "columns": list(business_df.columns),
         }
-
     except HTTPException:
         raise
-
     except Exception as exc:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Dataset processing failed: {exc}",
-        )
+        raise HTTPException(status_code=400, detail=f"Dataset processing failed: {exc}") from exc
 
 
 @app.get("/summary")
 def get_summary():
-    """Return business summary statistics."""
-
+    """Return summary statistics for the uploaded dataset."""
     if business_df is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Upload a dataset first.",
-        )
+        raise HTTPException(status_code=404, detail="Upload a dataset first.")
 
     summary = {
         "total_rows": int(len(business_df)),
@@ -190,35 +261,30 @@ def get_summary():
         "total_units_sold": float(business_df["units_sold"].sum()),
         "average_revenue": float(business_df["revenue"].mean()),
     }
-
     if "profit" in business_df.columns:
-        summary["total_profit"] = float(
-            business_df["profit"].fillna(0).sum()
-        )
-
+        summary["total_profit"] = float(business_df["profit"].fillna(0).sum())
     return summary
 
 
 @app.get("/data")
 def get_data(limit: int = 100):
-    """Return a limited number of processed dataset rows."""
-
+    """Return a limited number of rows from the uploaded dataset."""
     if business_df is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Upload a dataset first.",
-        )
-
+        raise HTTPException(status_code=404, detail="Upload a dataset first.")
     if limit < 1 or limit > 500:
-        raise HTTPException(
-            status_code=400,
-            detail="Limit must be between 1 and 500.",
-        )
+        raise HTTPException(status_code=400, detail="Limit must be between 1 and 500.")
 
     safe_df = business_df.head(limit).copy()
     safe_df = safe_df.astype(object).where(pd.notna(safe_df), None)
+    return {"returned_rows": len(safe_df), "data": safe_df.to_dict(orient="records")}
 
-    return {
-        "returned_rows": len(safe_df),
-        "data": safe_df.to_dict(orient="records"),
-    }
+
+@app.post("/chat")
+def chat_with_business_data(request: ChatRequest):
+    """Answer a business question using the local Ollama model."""
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Please enter a question.")
+
+    answer = ask_ollama(question, request.data_summary)
+    return {"answer": answer, "model": OLLAMA_MODEL, "provider": "ollama"}
