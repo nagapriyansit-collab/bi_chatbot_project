@@ -46,7 +46,7 @@ PALETTE = [
 
 def inject_custom_css() -> None:
     """Apply executive corporate styling across Streamlit components."""
-    st.markdown(
+    st.html(
         """
         <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
@@ -287,8 +287,7 @@ def inject_custom_css() -> None:
         /* Hide default Streamlit footer */
         footer {visibility: hidden;}
         </style>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
 
@@ -518,7 +517,7 @@ def ensure_local_backend_running() -> bool:
     return False
 
 
-@st.cache_data(ttl=10, show_spinner=False)
+@st.cache_data(ttl=5, show_spinner=False)
 def get_backend_health() -> dict:
     """Query FastAPI health endpoint with fallback to /ping so slow AI never looks offline."""
     ensure_local_backend_running()
@@ -826,21 +825,18 @@ if st.session_state["dataset_name"]:
     safe_name = escape(st.session_state["dataset_name"])
     dataset_pill = f'<span class="bi-pill bi-pill-neutral">📁 {safe_name}</span>'
 
-st.markdown(
+badges_html = "".join(p for p in (dataset_pill, api_pill, ai_pill) if p)
+
+st.html(
     f"""
     <div class="bi-hero">
         <div>
             <h1 class="bi-hero-title">AI Business Intelligence Platform</h1>
             <p class="bi-hero-sub">Executive Revenue Analytics &bull; Interactive Performance Slice &bull; Local AI Analyst</p>
         </div>
-        <div class="bi-badge-row">
-            {dataset_pill}
-            {api_pill}
-            {ai_pill}
-        </div>
+        <div class="bi-badge-row">{badges_html}</div>
     </div>
-    """,
-    unsafe_allow_html=True,
+    """
 )
 
 
@@ -875,37 +871,34 @@ if df is None:
 
     f1, f2, f3 = st.columns(3)
     with f1:
-        st.markdown(
+        st.html(
             """
             <div class="bi-feature-card">
                 <div class="bi-feature-icon">📈</div>
                 <div class="bi-feature-title">Executive KPI &amp; Visuals</div>
                 <p class="bi-feature-desc">Automatic revenue, profit margin, unit volume, category breakdown, regional share, and monthly trend sparklines.</p>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
     with f2:
-        st.markdown(
+        st.html(
             """
             <div class="bi-feature-card">
                 <div class="bi-feature-icon">🔎</div>
                 <div class="bi-feature-title">Dynamic Slice &amp; Dice</div>
                 <p class="bi-feature-desc">Filter across categories, regions, and date windows in real time, then export cleaned subsets as CSV.</p>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
     with f3:
-        st.markdown(
+        st.html(
             """
             <div class="bi-feature-card">
                 <div class="bi-feature-icon">🤖</div>
                 <div class="bi-feature-title">Grounded AI Analyst</div>
                 <p class="bi-feature-desc">Ask plain-English questions about your filtered performance via FastAPI and your local Ollama LLM.</p>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
 
     st.markdown("<br>", unsafe_allow_html=True)
