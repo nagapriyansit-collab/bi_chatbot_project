@@ -1322,3 +1322,47 @@ with tab_explorer:
     search_query = st.text_input(
         "Search records",
         placeholder="Filter by product, category, or region...",
+       )
+
+    display_df = filtered_df
+    if search_query.strip():
+        q = search_query.strip().lower()
+        mask = (
+            display_df["product_name"].astype(str).str.lower().str.contains(q, na=False)
+            | display_df["category"].astype(str).str.lower().str.contains(q, na=False)
+            | display_df["region"].astype(str).str.lower().str.contains(q, na=False)
+        )
+        display_df = display_df[mask]
+
+    exp_meta, exp_dl = st.columns([2, 1], vertical_alignment="center")
+    with exp_meta:
+        st.caption(f"Showing **{len(display_df):,}** of **{len(filtered_df):,}** filtered records")
+    with exp_dl:
+        csv_data = display_df.to_csv(index=False).encode("utf-8")
+        st.download_button(
+            label="⬇ Download Filtered CSV",
+            data=csv_data,
+            file_name="business_data_filtered.csv",
+            mime="text/csv",
+            type="primary",
+            width="stretch",
+        )
+
+    col_config = {
+        "revenue": st.column_config.NumberColumn("Revenue", format="%.2f"),
+        "profit": st.column_config.NumberColumn("Profit", format="%.2f"),
+        "cost": st.column_config.NumberColumn("Cost", format="%.2f"),
+        "units_sold": st.column_config.NumberColumn("Units Sold", format="%d"),
+        "sale_date": st.column_config.DateColumn("Sale Date", format="YYYY-MM-DD"),
+        "product_name": st.column_config.TextColumn("Product"),
+        "category": st.column_config.TextColumn("Category"),
+        "region": st.column_config.TextColumn("Region"),
+    }
+
+    st.dataframe(
+        display_df,
+        width="stretch",
+        hide_index=True,
+        height=480,
+        column_config=col_config,
+    )
