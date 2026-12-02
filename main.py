@@ -2,7 +2,7 @@
 
 The chatbot uses a locally running Ollama model instead of Groq, so no
 GROQ_API_KEY is required. By default Ollama is expected at
-http://127.0.0.1:11434 and the model is llama3.2:3b.
+http://127.0.0.1:11434 and the model is mistral:latest.
 """
 
 import io
@@ -17,8 +17,12 @@ from pydantic import BaseModel, Field
 
 APP_VERSION = "2.0.0"
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "mistral:latest")
 OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "180"))
+
+# Bypass system proxy lookup for local loopback calls on Windows.
+http_session = requests.Session()
+http_session.trust_env = False
 
 app = FastAPI(
     title="AI Business Intelligence API",
@@ -64,6 +68,7 @@ business_df: Optional[pd.DataFrame] = None
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     data_summary: str = Field(default="", max_length=20000)
+    model: Optional[str] = Field(default=None, max_length=200)
 
 
 def prepare_data(data: pd.DataFrame) -> pd.DataFrame:
@@ -115,8 +120,9 @@ def prepare_data(data: pd.DataFrame) -> pd.DataFrame:
     return data
 
 
-def ask_ollama(question: str, data_summary: str) -> str:
+def ask_ollama(question: str, data_summary: str, model: Optional[str] = None) -> str:
     """Send the user's BI question and data summary to the local Ollama model."""
+    target_model = (model or OLLAMA_MODEL).strip() or OLLAMA_MODEL
     prompt = f"""You are an accurate Business Intelligence Analyst.
 Answer the user's question using only the business data summary below.
 Do not invent values, figures, products, categories, or trends.
@@ -132,10 +138,10 @@ USER QUESTION:
 """
 
     try:
-        response = requests.post(
+        response = http_session.post(
             f"{OLLAMA_BASE_URL}/api/chat",
             json={
-                "model": OLLAMA_MODEL,
+                "model": target_model,
                 "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
                 "options": {"temperature": 0.2},
@@ -154,7 +160,7 @@ USER QUESTION:
             detail=(
                 "Cannot connect to Ollama. Make sure Ollama is running on this "
                 "computer, then try again. You can test it with: ollama run "
-                f"{OLLAMA_MODEL}"
+                f"{target_model}"
             ),
         ) from exc
     except requests.exceptions.Timeout as exc:
@@ -174,7 +180,7 @@ USER QUESTION:
         except (ValueError, AttributeError):
             pass
         if "not found" in detail.lower() or "pull" in detail.lower():
-            detail = f"Model '{OLLAMA_MODEL}' is not available. Run: ollama pull {OLLAMA_MODEL}"
+            detail = f"Model '{target_model}' is not available. Run: ollama pull {target_model}"
         raise HTTPException(status_code=502, detail=detail) from exc
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -190,11 +196,17 @@ def home():
     }
 
 
+@app.get("/ping")
+def ping():
+    """Lightweight liveness check with zero external dependencies."""
+    return {"status": "ok", "version": APP_VERSION}
+
+
 @app.get("/health")
 def health():
     """Check the API and whether the Ollama service can be reached."""
     try:
-        ollama_response = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=5)
+        ollama_response = http_session.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=2)
         ollama_response.raise_for_status()
         models = [item.get("name", "") for item in ollama_response.json().get("models", [])]
         model_available = any(
@@ -286,5 +298,6 @@ def chat_with_business_data(request: ChatRequest):
     if not question:
         raise HTTPException(status_code=400, detail="Please enter a question.")
 
-    answer = ask_ollama(question, request.data_summary)
-    return {"answer": answer, "model": OLLAMA_MODEL, "provider": "ollama"}
+    selected_model = (request.model or OLLAMA_MODEL).strip() or OLLAMA_MODEL
+    answer = ask_ollama(question, request.data_summary, model=selected_model)
+    return {"answer": answer, "model": selected_model, "provider": "ollama"}
