@@ -1012,16 +1012,14 @@ product_revenue = (
 
 dated_df = filtered_df.dropna(subset=["sale_date"]).copy()
 if not dated_df.empty:
+    dated_df["month"] = pd.to_datetime(dated_df["sale_date"].dt.strftime("%Y-%m-01"))
     trend_df = (
-        dated_df.groupby(pd.Grouper(key="sale_date", freq="M"))["revenue"]
+        dated_df.groupby("month", as_index=False)["revenue"]
         .sum()
-        .reset_index()
+        .rename(columns={"month": "sale_date"})
         .sort_values("sale_date")
     )
     revenue_sparkline = trend_df["revenue"].tolist() if len(trend_df) > 1 else None
-else:
-    trend_df = pd.DataFrame(columns=["sale_date", "revenue"])
-    revenue_sparkline = None
 
 
 # --------------------------------------------------
