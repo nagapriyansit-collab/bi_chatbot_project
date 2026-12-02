@@ -19,6 +19,8 @@ APP_VERSION = "2.0.0"
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "mistral:latest")
 OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "180"))
+GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 
 # Bypass system proxy lookup for local loopback calls on Windows.
 http_session = requests.Session()
@@ -120,10 +122,9 @@ def prepare_data(data: pd.DataFrame) -> pd.DataFrame:
     return data
 
 
-def ask_ollama(question: str, data_summary: str, model: Optional[str] = None) -> str:
-    """Send the user's BI question and data summary to the local Ollama model."""
-    target_model = (model or OLLAMA_MODEL).strip() or OLLAMA_MODEL
-    prompt = f"""You are an accurate Business Intelligence Analyst.
+def build_bi_prompt(question: str, data_summary: str) -> str:
+    """Build a grounded Business Intelligence prompt from the active dataset summary."""
+    return f"""You are an accurate Business Intelligence Analyst.
 Answer the user's question using only the business data summary below.
 Do not invent values, figures, products, categories, or trends.
 If the summary does not contain enough information, clearly say what is missing.
@@ -136,6 +137,42 @@ BUSINESS DATA SUMMARY:
 USER QUESTION:
 {question}
 """
+
+
+def ask_groq(question: str, data_summary: str, api_key: str) -> str:
+    """Fallback to Groq Cloud API when local Ollama is unavailable."""
+    prompt = build_bi_prompt(question, data_summary)
+    try:
+        response = requests.post(
+            GROQ_API_URL,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": GROQ_MODEL,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.2,
+            },
+            timeout=60,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        choices = payload.get("choices") or []
+        answer = (choices[0].get("message", {}).get("content", "") if choices else "").strip()
+        if not answer:
+            raise RuntimeError("Groq returned an empty answer.")
+        return answer
+    except requests.exceptions.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"Groq API error: {exc}") from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+def ask_ollama(question: str, data_summary: str, model: Optional[str] = None) -> str:
+    """Send the user's BI question and data summary to the local Ollama model."""
+    target_model = (model or OLLAMA_MODEL).strip() or OLLAMA_MODEL
+    prompt = build_bi_prompt(question, data_summary)
 
     try:
         response = http_session.post(
@@ -204,7 +241,8 @@ def ping():
 
 @app.get("/health")
 def health():
-    """Check the API and whether the Ollama service can be reached."""
+    """Check the API and whether local Ollama or cloud Groq AI is available."""
+    groq_configured = bool(os.getenv("GROQ_API_KEY", "").strip())
     try:
         ollama_response = http_session.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=2)
         ollama_response.raise_for_status()
@@ -216,17 +254,36 @@ def health():
         return {
             "status": "healthy",
             "ollama": "connected",
+            "groq_configured": groq_configured,
+            "ai_connected": True,
+            "active_provider": "ollama",
             "model": OLLAMA_MODEL,
             "model_available": model_available,
             "available_models": models,
         }
     except requests.RequestException:
+        if groq_configured:
+            return {
+                "status": "healthy",
+                "ollama": "disconnected",
+                "groq_configured": True,
+                "ai_connected": True,
+                "active_provider": "groq",
+                "model": GROQ_MODEL,
+                "model_available": True,
+                "available_models": [],
+                "message": "Using Groq cloud AI.",
+            }
         return {
             "status": "healthy",
             "ollama": "disconnected",
+            "groq_configured": False,
+            "ai_connected": False,
+            "active_provider": None,
             "model": OLLAMA_MODEL,
             "model_available": False,
-            "message": "Start Ollama to enable the chatbot.",
+            "available_models": [],
+            "message": "Start local Ollama or set GROQ_API_KEY to enable the chatbot.",
         }
 
 
@@ -293,11 +350,18 @@ def get_data(limit: int = 100):
 
 @app.post("/chat")
 def chat_with_business_data(request: ChatRequest):
-    """Answer a business question using the local Ollama model."""
+    """Answer a business question using local Ollama, falling back to Groq if configured."""
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Please enter a question.")
 
     selected_model = (request.model or OLLAMA_MODEL).strip() or OLLAMA_MODEL
-    answer = ask_ollama(question, request.data_summary, model=selected_model)
-    return {"answer": answer, "model": selected_model, "provider": "ollama"}
+    try:
+        answer = ask_ollama(question, request.data_summary, model=selected_model)
+        return {"answer": answer, "model": selected_model, "provider": "ollama"}
+    except HTTPException as exc:
+        groq_key = os.getenv("GROQ_API_KEY", "").strip()
+        if exc.status_code == 503 and groq_key:
+            answer = ask_groq(question, request.data_summary, groq_key)
+            return {"answer": answer, "model": GROQ_MODEL, "provider": "groq"}
+        raise
