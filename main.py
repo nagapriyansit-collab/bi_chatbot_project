@@ -20,7 +20,8 @@ OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip(
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "mistral:latest")
 OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "180"))
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 # Bypass system proxy lookup for local loopback calls on Windows.
 http_session = requests.Session()
@@ -139,30 +140,80 @@ USER QUESTION:
 """
 
 
-def ask_groq(question: str, data_summary: str, api_key: str) -> str:
+def _discover_groq_model(api_key: str, exclude_model: str = "") -> Optional[str]:
+    """Query Groq /models to pick an active text chat model if the default is retired."""
+    try:
+        resp = requests.get(
+            GROQ_MODELS_URL,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=10,
+        )
+        if not resp.ok:
+            return None
+        items = resp.json().get("data") or []
+        skip_tokens = ("whisper", "orpheus", "guard", "safeguard", "tts", "playai")
+        candidates = [
+            item.get("id", "")
+            for item in items
+            if item.get("id")
+            and item.get("id") != exclude_model
+            and not any(tok in item["id"].lower() for tok in skip_tokens)
+        ]
+        for preferred in ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen", "llama"):
+            for cid in candidates:
+                if preferred in cid.lower():
+                    return cid
+        return candidates[0] if candidates else None
+    except requests.RequestException:
+        return None
+
+
+def _post_groq_chat(prompt: str, api_key: str, model: str) -> requests.Response:
+    return requests.post(
+        GROQ_API_URL,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.2,
+        },
+        timeout=60,
+    )
+
+
+def ask_groq(question: str, data_summary: str, api_key: str) -> tuple[str, str]:
     """Fallback to Groq Cloud API when local Ollama is unavailable."""
     prompt = build_bi_prompt(question, data_summary)
+    target_model = GROQ_MODEL
     try:
-        response = requests.post(
-            GROQ_API_URL,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": GROQ_MODEL,
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.2,
-            },
-            timeout=60,
-        )
-        response.raise_for_status()
+        response = _post_groq_chat(prompt, api_key, target_model)
+        if response.status_code == 404:
+            fallback_model = _discover_groq_model(api_key, exclude_model=target_model)
+            if fallback_model:
+                target_model = fallback_model
+                response = _post_groq_chat(prompt, api_key, target_model)
+
+        if not response.ok:
+            detail = f"HTTP {response.status_code} for {target_model}"
+            try:
+                err_msg = response.json().get("error", {}).get("message", "")
+                if err_msg:
+                    detail = err_msg
+            except ValueError:
+                pass
+            raise HTTPException(status_code=502, detail=f"Groq API error: {detail}")
+
         payload = response.json()
         choices = payload.get("choices") or []
         answer = (choices[0].get("message", {}).get("content", "") if choices else "").strip()
         if not answer:
             raise RuntimeError("Groq returned an empty answer.")
-        return answer
+        return answer, target_model
+    except HTTPException:
+        raise
     except requests.exceptions.RequestException as exc:
         raise HTTPException(status_code=502, detail=f"Groq API error: {exc}") from exc
     except (ValueError, RuntimeError) as exc:
@@ -362,6 +413,6 @@ def chat_with_business_data(request: ChatRequest):
     except HTTPException as exc:
         groq_key = os.getenv("GROQ_API_KEY", "").strip()
         if exc.status_code == 503 and groq_key:
-            answer = ask_groq(question, request.data_summary, groq_key)
-            return {"answer": answer, "model": GROQ_MODEL, "provider": "groq"}
+            answer, used_model = ask_groq(question, request.data_summary, groq_key)
+            return {"answer": answer, "model": used_model, "provider": "groq"}
         raise
