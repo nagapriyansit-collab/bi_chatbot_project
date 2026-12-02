@@ -476,6 +476,41 @@ def _get_secret(key: str) -> str:
         return ""
 
 
+def call_groq_direct(question: str, data_summary: str, api_key: str, model_name: str = "") -> str:
+    """Direct Groq fallback when FastAPI cannot reach local Ollama (e.g. Streamlit Cloud)."""
+    target_model = (model_name or _get_secret("GROQ_MODEL") or "llama-3.3-70b-versatile").strip()
+    prompt = f"""You are an accurate Business Intelligence Analyst.
+Answer the user's question using only the business data summary below.
+Do not invent values, figures, products, categories, or trends.
+If the summary does not contain enough information, clearly say what is missing.
+Explain calculations and insights in beginner-friendly language.
+When useful, show calculations step by step.
+
+BUSINESS DATA SUMMARY:
+{data_summary or "No business data summary was provided."}
+
+USER QUESTION:
+{question}
+"""
+    resp = requests.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": target_model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.2,
+        },
+        timeout=60,
+    )
+    resp.raise_for_status()
+    choices = resp.json().get("choices") or []
+    answer = (choices[0].get("message", {}).get("content", "") if choices else "").strip()
+    return answer or "Groq returned an empty response."
+
+
 @st.cache_resource
 def ensure_local_backend_running() -> bool:
     """Auto-start local FastAPI backend if API_URL targets localhost and isn't up."""
@@ -1282,6 +1317,7 @@ with tab_assistant:
         with chat_box:
             with st.chat_message("assistant", avatar="📊"):
                 with st.spinner("Analyzing business metrics with AI..."):
+                    groq_key = _get_secret("GROQ_API_KEY")
                     try:
                         ensure_local_backend_running()
                         response = get_http_session().post(
@@ -1297,6 +1333,14 @@ with tab_assistant:
                             answer = response.json().get(
                                 "answer", "The AI returned an empty response."
                             )
+                        elif response.status_code == 503 and groq_key:
+                            answer = call_groq_direct(question, data_summary, groq_key)
+                        elif response.status_code == 503:
+                            answer = (
+                                "No AI provider is connected. Start local Ollama "
+                                "(`ollama run mistral:latest`) on your PC, or add `GROQ_API_KEY` "
+                                "in Streamlit Cloud Secrets (**Manage app -> Settings -> Secrets**)."
+                            )
                         else:
                             try:
                                 detail = response.json().get("detail", response.text)
@@ -1304,7 +1348,13 @@ with tab_assistant:
                                 detail = response.text
                             answer = f"Chatbot request failed: {detail}"
                     except requests.exceptions.ConnectionError:
-                        answer = "Cannot connect to FastAPI. Make sure the backend is running."
+                        if groq_key:
+                            try:
+                                answer = call_groq_direct(question, data_summary, groq_key)
+                            except requests.RequestException as exc:
+                                answer = f"Groq API request failed: {exc}"
+                        else:
+                            answer = "Cannot connect to FastAPI. Make sure the backend is running."
                     except requests.exceptions.Timeout:
                         answer = "The chatbot request timed out. Please try again."
                     except requests.exceptions.RequestException as exc:
@@ -1320,7 +1370,7 @@ with tab_explorer:
     search_query = st.text_input(
         "Search records",
         placeholder="Filter by product, category, or region...",
-       )
+    )
 
     display_df = filtered_df
     if search_query.strip():
