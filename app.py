@@ -55,9 +55,10 @@ def inject_custom_css() -> None:
             font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         }
 
-        /* Main container spacing */
+        /* Main container spacing - clear fixed Streamlit top bar */
+        [data-testid="stAppViewContainer"] .main .block-container,
         .block-container {
-            padding-top: 1.5rem;
+            padding-top: 4.25rem;
             padding-bottom: 2.5rem;
             max-width: 1440px;
         }
@@ -68,7 +69,7 @@ def inject_custom_css() -> None:
         }
 
         [data-testid="stSidebar"] .block-container {
-            padding-top: 1.25rem;
+            padding-top: 1.5rem;
         }
 
         /* Executive Hero Header */
@@ -76,6 +77,7 @@ def inject_custom_css() -> None:
             background: linear-gradient(135deg, #0F172A 0%, #1E293B 60%, #1E3A8A 100%);
             border-radius: 14px;
             padding: 1.5rem 1.85rem;
+            margin-top: 0.25rem;
             margin-bottom: 1.25rem;
             color: #F8FAFC;
             box-shadow: 0 4px 20px rgba(15, 23, 42, 0.12);
@@ -463,6 +465,17 @@ def _is_backend_reachable(session: requests.Session) -> bool:
     return False
 
 
+def _get_secret(key: str) -> str:
+    """Safely read a config value from environment variables or Streamlit secrets."""
+    val = os.getenv(key, "").strip()
+    if val:
+        return val
+    try:
+        return str(st.secrets.get(key, "")).strip()
+    except Exception:
+        return ""
+
+
 @st.cache_resource
 def ensure_local_backend_running() -> bool:
     """Auto-start local FastAPI backend if API_URL targets localhost and isn't up."""
@@ -481,6 +494,12 @@ def ensure_local_backend_running() -> bool:
     venv_python = os.path.join(project_dir, "venv", "Scripts", "python.exe")
     python_exe = venv_python if os.path.exists(venv_python) else sys.executable
     port = str(parsed.port or 8000)
+
+    proc_env = os.environ.copy()
+    for secret_name in ("GROQ_API_KEY", "GROQ_MODEL", "OLLAMA_MODEL", "OLLAMA_BASE_URL"):
+        secret_val = _get_secret(secret_name)
+        if secret_val:
+            proc_env[secret_name] = secret_val
 
     creationflags = 0
     if os.name == "nt":
@@ -502,6 +521,7 @@ def ensure_local_backend_running() -> bool:
                 port,
             ],
             cwd=project_dir,
+            env=proc_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -519,18 +539,31 @@ def ensure_local_backend_running() -> bool:
 
 @st.cache_data(ttl=5, show_spinner=False)
 def get_backend_health() -> dict:
-    """Query FastAPI health endpoint with fallback to /ping so slow AI never looks offline."""
+    """Query FastAPI health endpoint with fallback to /ping and Groq secret detection."""
     ensure_local_backend_running()
     session = get_http_session()
+    has_groq_secret = bool(_get_secret("GROQ_API_KEY"))
+    groq_model = _get_secret("GROQ_MODEL") or "llama-3.3-70b-versatile"
+
     try:
         resp = session.get(f"{API_URL}/health", timeout=6)
         if resp.ok:
             data = resp.json()
+            ollama_ok = data.get("ollama") == "connected"
+            groq_ok = bool(data.get("groq_configured", False)) or has_groq_secret
+            ai_ok = ollama_ok or groq_ok
+            provider = "ollama" if ollama_ok else ("groq" if groq_ok else None)
+            model = data.get("model", "mistral:latest") if ollama_ok else (
+                groq_model if provider == "groq" else data.get("model", "mistral:latest")
+            )
             return {
                 "api_ok": True,
-                "ollama_connected": data.get("ollama") == "connected",
-                "model": data.get("model", "mistral:latest"),
-                "model_available": bool(data.get("model_available", False)),
+                "ollama_connected": ollama_ok,
+                "groq_connected": groq_ok,
+                "ai_connected": ai_ok,
+                "active_provider": provider,
+                "model": model,
+                "model_available": bool(data.get("model_available", False)) or groq_ok,
                 "available_models": data.get("available_models", []),
                 "message": data.get("message", ""),
             }
@@ -541,16 +574,22 @@ def get_backend_health() -> dict:
         return {
             "api_ok": True,
             "ollama_connected": False,
-            "model": "mistral:latest",
-            "model_available": False,
+            "groq_connected": has_groq_secret,
+            "ai_connected": has_groq_secret,
+            "active_provider": "groq" if has_groq_secret else None,
+            "model": groq_model if has_groq_secret else "mistral:latest",
+            "model_available": has_groq_secret,
             "available_models": [],
-            "message": "FastAPI connected; waiting on Ollama health.",
+            "message": "FastAPI connected.",
         }
 
     return {
         "api_ok": False,
         "ollama_connected": False,
-        "model": "mistral:latest",
+        "groq_connected": has_groq_secret,
+        "ai_connected": has_groq_secret,
+        "active_provider": "groq" if has_groq_secret else None,
+        "model": groq_model if has_groq_secret else "mistral:latest",
         "model_available": False,
         "available_models": [],
     }
@@ -793,8 +832,11 @@ with st.sidebar:
                         else f"`{active_model}` not pulled"
                     )
                     st.markdown(f"🟢 **Ollama:** {model_note}")
+            elif health.get("active_provider") == "groq":
+                st.markdown(f"🟢 **Groq Cloud:** `{active_model}` ready")
             else:
-                st.markdown("🟡 **Ollama:** Disconnected")
+                st.markdown("🟡 **AI:** Offline")
+                st.caption("Start Ollama locally or add `GROQ_API_KEY` in Secrets.")
         else:
             st.caption(f"Endpoint: `{API_URL}`")
         if st.button("Refresh Connection", width="stretch"):
@@ -812,9 +854,10 @@ if health["api_ok"]:
 else:
     api_pill = '<span class="bi-pill bi-pill-err"><span class="bi-dot bi-dot-err"></span>API Offline</span>'
 
-if health["api_ok"] and health["ollama_connected"]:
+if health["api_ok"] and health.get("ai_connected"):
+    provider_tag = "Groq" if health.get("active_provider") == "groq" else "AI"
     model_label = escape(active_model)
-    ai_pill = f'<span class="bi-pill bi-pill-ok"><span class="bi-dot bi-dot-ok"></span>AI: {model_label}</span>'
+    ai_pill = f'<span class="bi-pill bi-pill-ok"><span class="bi-dot bi-dot-ok"></span>{provider_tag}: {model_label}</span>'
 elif health["api_ok"]:
     ai_pill = '<span class="bi-pill bi-pill-warn"><span class="bi-dot bi-dot-warn"></span>AI Offline</span>'
 else:
@@ -1158,8 +1201,9 @@ with tab_assistant:
     header_left, header_right = st.columns([3, 1], vertical_alignment="center")
     with header_left:
         st.markdown("#### AI Business Intelligence Analyst")
+        provider_label = "Groq Cloud" if health.get("active_provider") == "groq" else "local Ollama"
         st.caption(
-            f"Powered by FastAPI & local Ollama (`{active_model}`) "
+            f"Powered by FastAPI & {provider_label} (`{active_model}`) "
             f"&bull; Grounded in **{len(filtered_df):,}** active filtered records"
         )
     with header_right:
@@ -1278,47 +1322,3 @@ with tab_explorer:
     search_query = st.text_input(
         "Search records",
         placeholder="Filter by product, category, or region...",
-    )
-
-    display_df = filtered_df
-    if search_query.strip():
-        q = search_query.strip().lower()
-        mask = (
-            display_df["product_name"].astype(str).str.lower().str.contains(q, na=False)
-            | display_df["category"].astype(str).str.lower().str.contains(q, na=False)
-            | display_df["region"].astype(str).str.lower().str.contains(q, na=False)
-        )
-        display_df = display_df[mask]
-
-    exp_meta, exp_dl = st.columns([2, 1], vertical_alignment="center")
-    with exp_meta:
-        st.caption(f"Showing **{len(display_df):,}** of **{len(filtered_df):,}** filtered records")
-    with exp_dl:
-        csv_data = display_df.to_csv(index=False).encode("utf-8")
-        st.download_button(
-            label="⬇ Download Filtered CSV",
-            data=csv_data,
-            file_name="business_data_filtered.csv",
-            mime="text/csv",
-            type="primary",
-            width="stretch",
-        )
-
-    col_config = {
-        "revenue": st.column_config.NumberColumn("Revenue", format="%.2f"),
-        "profit": st.column_config.NumberColumn("Profit", format="%.2f"),
-        "cost": st.column_config.NumberColumn("Cost", format="%.2f"),
-        "units_sold": st.column_config.NumberColumn("Units Sold", format="%d"),
-        "sale_date": st.column_config.DateColumn("Sale Date", format="YYYY-MM-DD"),
-        "product_name": st.column_config.TextColumn("Product"),
-        "category": st.column_config.TextColumn("Category"),
-        "region": st.column_config.TextColumn("Region"),
-    }
-
-    st.dataframe(
-        display_df,
-        width="stretch",
-        hide_index=True,
-        height=480,
-        column_config=col_config,
-    )
