@@ -476,9 +476,37 @@ def _get_secret(key: str) -> str:
         return ""
 
 
+def _discover_groq_model_direct(api_key: str, exclude_model: str = "") -> str:
+    """Query Groq /models to find an active chat model if the default is unavailable."""
+    try:
+        resp = requests.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=10,
+        )
+        if not resp.ok:
+            return ""
+        items = resp.json().get("data") or []
+        skip_tokens = ("whisper", "orpheus", "guard", "safeguard", "tts", "playai")
+        candidates = [
+            item.get("id", "")
+            for item in items
+            if item.get("id")
+            and item.get("id") != exclude_model
+            and not any(tok in item["id"].lower() for tok in skip_tokens)
+        ]
+        for preferred in ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen", "llama"):
+            for cid in candidates:
+                if preferred in cid.lower():
+                    return cid
+        return candidates[0] if candidates else ""
+    except requests.RequestException:
+        return ""
+
+
 def call_groq_direct(question: str, data_summary: str, api_key: str, model_name: str = "") -> str:
     """Direct Groq fallback when FastAPI cannot reach local Ollama (e.g. Streamlit Cloud)."""
-    target_model = (model_name or _get_secret("GROQ_MODEL") or "llama-3.3-70b-versatile").strip()
+    target_model = (model_name or _get_secret("GROQ_MODEL") or "openai/gpt-oss-120b").strip()
     prompt = f"""You are an accurate Business Intelligence Analyst.
 Answer the user's question using only the business data summary below.
 Do not invent values, figures, products, categories, or trends.
@@ -492,20 +520,41 @@ BUSINESS DATA SUMMARY:
 USER QUESTION:
 {question}
 """
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": target_model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.2,
+    }
     resp = requests.post(
         "https://api.groq.com/openai/v1/chat/completions",
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        json={
-            "model": target_model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.2,
-        },
+        headers=headers,
+        json=payload,
         timeout=60,
     )
-    resp.raise_for_status()
+    if resp.status_code == 404:
+        fallback_model = _discover_groq_model_direct(api_key, exclude_model=target_model)
+        if fallback_model:
+            payload["model"] = fallback_model
+            resp = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=60,
+            )
+    if not resp.ok:
+        detail = f"HTTP {resp.status_code}"
+        try:
+            err_msg = resp.json().get("error", {}).get("message", "")
+            if err_msg:
+                detail = err_msg
+        except ValueError:
+            pass
+        raise RuntimeError(f"Groq API error: {detail}")
+
     choices = resp.json().get("choices") or []
     answer = (choices[0].get("message", {}).get("content", "") if choices else "").strip()
     return answer or "Groq returned an empty response."
@@ -578,7 +627,7 @@ def get_backend_health() -> dict:
     ensure_local_backend_running()
     session = get_http_session()
     has_groq_secret = bool(_get_secret("GROQ_API_KEY"))
-    groq_model = _get_secret("GROQ_MODEL") or "llama-3.3-70b-versatile"
+    groq_model = _get_secret("GROQ_MODEL") or "openai/gpt-oss-120b"
 
     try:
         resp = session.get(f"{API_URL}/health", timeout=6)
@@ -1333,8 +1382,11 @@ with tab_assistant:
                             answer = response.json().get(
                                 "answer", "The AI returned an empty response."
                             )
-                        elif response.status_code == 503 and groq_key:
-                            answer = call_groq_direct(question, data_summary, groq_key)
+                        elif response.status_code in (502, 503) and groq_key:
+                            try:
+                                answer = call_groq_direct(question, data_summary, groq_key)
+                            except RuntimeError as exc:
+                                answer = str(exc)
                         elif response.status_code == 503:
                             answer = (
                                 "No AI provider is connected. Start local Ollama "
@@ -1351,7 +1403,7 @@ with tab_assistant:
                         if groq_key:
                             try:
                                 answer = call_groq_direct(question, data_summary, groq_key)
-                            except requests.RequestException as exc:
+                            except (requests.RequestException, RuntimeError) as exc:
                                 answer = f"Groq API request failed: {exc}"
                         else:
                             answer = "Cannot connect to FastAPI. Make sure the backend is running."
