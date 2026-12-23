@@ -402,21 +402,39 @@
       document.getElementById("statusBanner").className = "banner";
     }
 
+    async function safeFetchJson(url, options = {}) {
+      const res = await fetch(url, options);
+      const text = await res.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : {};
+      } catch {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} from ${url}: ${text.slice(0, 120) || res.statusText}`);
+        }
+        throw new Error(`Invalid JSON from ${url} (HTTP ${res.status})`);
+      }
+      if (!res.ok) {
+        throw new Error(data.detail || data.message || `HTTP ${res.status} from ${url}`);
+      }
+      return data;
+    }
+
     async function checkHealth() {
       const pill = document.getElementById("aiStatusPill");
       try {
-        const res = await fetch("/api/health");
-        const data = await res.json();
-        if (data.ai_connected) {
+        const data = await safeFetchJson("/api/health");
+        if (data.groq_configured || data.ai_connected) {
           pill.textContent = `Groq Ready (${data.model})`;
           pill.className = "pill ok";
         } else {
           pill.textContent = "GROQ_API_KEY Missing";
           pill.className = "pill warn";
         }
-      } catch {
+      } catch (err) {
         pill.textContent = "API Offline";
         pill.className = "pill warn";
+        showBanner(err.message, "error");
       }
     }
 
@@ -513,9 +531,7 @@
 
     async function loadSampleData() {
       try {
-        const res = await fetch("/api/sample");
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Failed to load sample data");
+        const data = await safeFetchJson("/api/sample");
         renderDataset(data);
       } catch (err) {
         showBanner(err.message, "error");
@@ -529,9 +545,7 @@
       formData.append("file", file);
       showBanner(`Processing ${file.name}...`, "info");
       try {
-        const res = await fetch("/api/upload", { method: "POST", body: formData });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Upload failed");
+        const data = await safeFetchJson("/api/upload", { method: "POST", body: formData });
         renderDataset(data);
       } catch (err) {
         showBanner(err.message, "error");
@@ -584,13 +598,11 @@
       btn.disabled = true;
 
       try {
-        const res = await fetch("/api/chat", {
+        const data = await safeFetchJson("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ question, data_summary: activeSummary }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Chat request failed");
         appendMessage(data.answer, "assistant");
       } catch (err) {
         appendMessage(err.message, "error");

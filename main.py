@@ -10,7 +10,7 @@ import os
 from typing import Any, Optional
 
 import pandas as pd
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import APIRouter, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from groq import APIConnectionError, APIStatusError, AuthenticationError, Groq, RateLimitError
 from pydantic import BaseModel, Field
@@ -76,9 +76,15 @@ def prepare_data(data: pd.DataFrame) -> pd.DataFrame:
     data = data.rename(columns=rename_map)
 
     if "revenue" not in data.columns:
-        raise ValueError(
-            "Dataset must contain a revenue, sales, total_sales, or amount column."
-        )
+        if "unit_price" in data.columns and "units_sold" in data.columns:
+            data["revenue"] = (
+                pd.to_numeric(data["unit_price"], errors="coerce").fillna(0)
+                * pd.to_numeric(data["units_sold"], errors="coerce").fillna(0)
+            )
+        else:
+            raise ValueError(
+                "Dataset must contain a revenue, sales, total_sales, amount, or (unit_price + units_sold) column."
+            )
 
     defaults = {
         "product_name": "Unknown",
@@ -278,19 +284,22 @@ def ask_groq(question: str, data_summary: str, model: str) -> tuple[str, str]:
         ) from exc
 
 
-@app.get("/api/ping")
+router = APIRouter()
+
+
+@router.get("/ping")
 def ping():
     """Lightweight liveness check with zero external dependencies."""
     return {"status": "ok", "version": APP_VERSION}
 
 
-@app.get("/api/health")
+@router.get("/health")
 def health():
     """Check API health and whether GROQ_API_KEY is configured."""
-    groq_configured = bool(os.getenv("GROQ_API_KEY", "").strip())
+    groq_configured = bool(os.environ.get("GROQ_API_KEY", "").strip())
     if groq_configured:
         return {
-            "status": "healthy",
+            "status": "ok",
             "groq_configured": True,
             "ai_connected": True,
             "active_provider": "groq",
@@ -298,7 +307,7 @@ def health():
             "message": "Groq AI is ready.",
         }
     return {
-        "status": "healthy",
+        "status": "ok",
         "groq_configured": False,
         "ai_connected": False,
         "active_provider": None,
@@ -307,7 +316,7 @@ def health():
     }
 
 
-@app.get("/api/sample")
+@router.get("/sample")
 def get_sample_dataset():
     """Return a built-in sample sales dataset for immediate exploration."""
     sample_rows = [
@@ -328,7 +337,7 @@ def get_sample_dataset():
     return build_dataset_payload(df, "sample_sales_data.csv")
 
 
-@app.post("/api/upload")
+@router.post("/upload")
 async def upload_dataset(file: UploadFile = File(...)):
     """Receive and process a CSV or Excel dataset."""
     filename = (file.filename or "dataset.csv").lower()
@@ -353,7 +362,7 @@ async def upload_dataset(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail=f"Dataset processing failed: {exc}") from exc
 
 
-@app.post("/api/chat")
+@router.post("/chat")
 def chat_with_business_data(request: ChatRequest):
     """Answer a business question using Groq."""
     question = request.question.strip()
@@ -363,3 +372,7 @@ def chat_with_business_data(request: ChatRequest):
     selected_model = (request.model or GROQ_MODEL).strip() or GROQ_MODEL
     answer, used_model = ask_groq(question, request.data_summary, model=selected_model)
     return {"answer": answer, "model": used_model, "provider": "groq"}
+
+
+app.include_router(router)
+app.include_router(router, prefix="/api")

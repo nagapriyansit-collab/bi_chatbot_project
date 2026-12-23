@@ -1,5 +1,7 @@
 fastapi
-groq
+uvicorn
 pandas
+numpy
 openpyxl
+groq
 python-multipart
