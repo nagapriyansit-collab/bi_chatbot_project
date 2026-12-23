@@ -1,2 +1,6 @@
-# No third-party packages required for Vercel serverless functions (stdlib only).
-# For local Streamlit usage, see requirements-local.txt.
+fastapi
+python-multipart
+openpyxl
+pandas
+numpy
+groq
