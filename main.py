@@ -16,7 +16,8 @@ from groq import APIConnectionError, APIStatusError, AuthenticationError, Groq, 
 from pydantic import BaseModel, Field
 
 APP_VERSION = "3.0.0"
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+GROQ_FALLBACK_MODEL = "openai/gpt-oss-20b"
 
 app = FastAPI(
     title="AI Business Intelligence API",
@@ -262,6 +263,19 @@ def ask_groq(question: str, data_summary: str, model: str) -> tuple[str, str]:
         if not answer:
             raise HTTPException(status_code=502, detail="Groq returned an empty response.")
         return answer, model
+    except (RateLimitError, APIStatusError) as exc:
+        if isinstance(exc, RateLimitError) or getattr(exc, "status_code", None) in (404, 429):
+            if model != GROQ_FALLBACK_MODEL:
+                return ask_groq(question, data_summary, GROQ_FALLBACK_MODEL)
+        if isinstance(exc, RateLimitError):
+            raise HTTPException(
+                status_code=429,
+                detail="Groq rate limit reached. Please wait a moment and try again.",
+            ) from exc
+        raise HTTPException(
+            status_code=502,
+            detail=f"Groq API error ({exc.status_code}): {exc.message}",
+        ) from exc
     except AuthenticationError as exc:
         raise HTTPException(
             status_code=401,

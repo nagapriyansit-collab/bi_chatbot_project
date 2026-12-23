@@ -7,7 +7,8 @@ import urllib.error
 import urllib.request
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = "llama-3.3-70b-versatile"
+GROQ_MODEL = "openai/gpt-oss-120b"
+GROQ_FALLBACK_MODEL = "openai/gpt-oss-20b"
 
 
 class handler(BaseHTTPRequestHandler):
@@ -51,52 +52,67 @@ class handler(BaseHTTPRequestHandler):
                 f"USER QUESTION:\n{question}"
             )
 
-            req_payload = json.dumps(
-                {
-                    "model": GROQ_MODEL,
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": "You are a helpful, accurate Business Intelligence Analyst.",
-                        },
-                        {"role": "user", "content": prompt},
-                    ],
-                    "temperature": 0.2,
-                    "max_tokens": 1024,
-                }
-            ).encode("utf-8")
+            models_to_try = [GROQ_MODEL, GROQ_FALLBACK_MODEL]
+            last_err = None
+            for idx, target_model in enumerate(models_to_try):
+                req_payload = json.dumps(
+                    {
+                        "model": target_model,
+                        "messages": [
+                            {
+                                "role": "system",
+                                "content": "You are a helpful, accurate Business Intelligence Analyst.",
+                            },
+                            {"role": "user", "content": prompt},
+                        ],
+                        "temperature": 0.2,
+                        "max_tokens": 1024,
+                    }
+                ).encode("utf-8")
 
-            req = urllib.request.Request(
-                GROQ_URL,
-                data=req_payload,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "User-Agent": "bi-chatbot-vercel/1.0",
-                },
-                method="POST",
-            )
+                req = urllib.request.Request(
+                    GROQ_URL,
+                    data=req_payload,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                        "User-Agent": "bi-chatbot-vercel/1.0",
+                    },
+                    method="POST",
+                )
 
-            try:
-                with urllib.request.urlopen(req, timeout=25) as resp:
-                    resp_data = json.loads(resp.read().decode("utf-8"))
-                    answer = (
-                        resp_data.get("choices", [{}])[0]
-                        .get("message", {})
-                        .get("content", "")
-                        .strip()
-                    )
-                    if not answer:
-                        self._send_json(502, {"detail": "Groq returned an empty response."})
+                try:
+                    with urllib.request.urlopen(req, timeout=25) as resp:
+                        resp_data = json.loads(resp.read().decode("utf-8"))
+                        answer = (
+                            resp_data.get("choices", [{}])[0]
+                            .get("message", {})
+                            .get("content", "")
+                            .strip()
+                        )
+                        if not answer:
+                            self._send_json(502, {"detail": "Groq returned an empty response."})
+                            return
+                        self._send_json(200, {"answer": answer, "model": target_model})
                         return
-                    self._send_json(200, {"answer": answer})
-            except urllib.error.HTTPError as exc:
-                err_body = exc.read().decode("utf-8", errors="replace")
+                except urllib.error.HTTPError as exc:
+                    err_body = exc.read().decode("utf-8", errors="replace")
+                    if exc.code in (404, 429) and idx == 0:
+                        last_err = (exc.code, err_body)
+                        continue
+                    self._send_json(
+                        502,
+                        {"detail": f"Groq API error ({exc.code}): {err_body[:300]}"},
+                    )
+                    return
+                except Exception as exc:
+                    self._send_json(502, {"detail": f"Failed to reach Groq API: {exc}"})
+                    return
+
+            if last_err:
                 self._send_json(
                     502,
-                    {"detail": f"Groq API error ({exc.code}): {err_body[:300]}"},
+                    {"detail": f"Groq API error ({last_err[0]}): {last_err[1][:300]}"},
                 )
-            except Exception as exc:
-                self._send_json(502, {"detail": f"Failed to reach Groq API: {exc}"})
         except BaseException as exc:
             self._send_json(500, {"detail": f"{type(exc).__name__}: {exc}"})
