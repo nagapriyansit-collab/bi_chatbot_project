@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BI Intelligence Suite — AI Business Analytics</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #1d4ed8;
+      --primary-hover: #1e40af;
+      --accent: #0ea5e9;
+      --teal: #0d9488;
+      --success-bg: #ecfdf5;
+      --success-text: #065f46;
+      --warn-bg: #fffbeb;
+      --warn-text: #92400e;
+      --err-bg: #fef2f2;
+      --err-text: #991b1b;
+      --radius: 12px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 1.5rem;
+    }
+
+    /* Hero Header */
+    .hero {
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 60%, #1e3a8a 100%);
+      color: #f8fafc;
+      border-radius: 14px;
+      padding: 1.5rem 1.75rem;
+      margin-bottom: 1.5rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+    }
+    .hero h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .hero p {
+      margin: 0.25rem 0 0;
+      color: #cbd5e1;
+      font-size: 0.9rem;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.65rem;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.35rem 0.75rem;
+      border-radius: 9999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.12);
+      color: #e2e8f0;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+    }
+    .pill.ok { background: rgba(16, 185, 129, 0.18); color: #a7f3d0; border-color: rgba(16, 185, 129, 0.4); }
+    .pill.warn { background: rgba(245, 158, 11, 0.18); color: #fde68a; border-color: rgba(245, 158, 11, 0.4); }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.55rem 1rem;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      font-family: inherit;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary { background: rgba(255, 255, 255, 0.12); color: #fff; border-color: rgba(255, 255, 255, 0.25); }
+    .btn-secondary:hover { background: rgba(255, 255, 255, 0.2); }
+    .btn-outline { background: var(--surface); color: var(--text); border-color: var(--border); }
+    .btn-outline:hover { background: #f1f5f9; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    /* Status Banner */
+    .banner {
+      padding: 0.75rem 1rem;
+      border-radius: 10px;
+      margin-bottom: 1.25rem;
+      font-size: 0.875rem;
+      display: none;
+    }
+    .banner.show { display: block; }
+    .banner.error { background: var(--err-bg); color: var(--err-text); border: 1px solid #fecaca; }
+    .banner.info { background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.15rem 1.25rem;
+      box-shadow: var(--shadow);
+    }
+    .kpi-label {
+      font-size: 0.78rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .kpi-value {
+      font-size: 1.65rem;
+      font-weight: 700;
+      margin-top: 0.35rem;
+      color: var(--text);
+    }
+
+    /* Main Layout: Charts + Chatbot */
+    .main-grid {
+      display: grid;
+      grid-template-columns: 1.45fr 1fr;
+      gap: 1.25rem;
+      align-items: start;
+    }
+    @media (max-width: 1024px) {
+      .main-grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem;
+      box-shadow: var(--shadow);
+      margin-bottom: 1.25rem;
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1rem;
+    }
+    .card-title {
+      font-size: 1rem;
+      font-weight: 600;
+      margin: 0;
+    }
+    .chart-wrap {
+      position: relative;
+      height: 270px;
+    }
+
+    /* Chatbot */
+    .chat-box {
+      display: flex;
+      flex-direction: column;
+      height: 605px;
+    }
+    .chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 0.75rem;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+    .msg {
+      max-width: 88%;
+      padding: 0.7rem 0.9rem;
+      border-radius: 10px;
+      font-size: 0.875rem;
+      white-space: pre-wrap;
+    }
+    .msg.user {
+      align-self: flex-end;
+      background: var(--primary);
+      color: #fff;
+    }
+    .msg.assistant {
+      align-self: flex-start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .msg.error {
+      align-self: flex-start;
+      background: var(--err-bg);
+      border: 1px solid #fecaca;
+      color: var(--err-text);
+    }
+    .quick-prompts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-bottom: 0.65rem;
+    }
+    .chip {
+      font-size: 0.75rem;
+      padding: 0.3rem 0.65rem;
+      border-radius: 9999px;
+      border: 1px solid var(--border);
+      background: #f1f5f9;
+      color: #334155;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .chip:hover { background: #e2e8f0; }
+    .chat-form {
+      display: flex;
+      gap: 0.5rem;
+    }
+    .chat-input {
+      flex: 1;
+      padding: 0.6rem 0.85rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.875rem;
+      font-family: inherit;
+    }
+    .chat-input:focus {
+      outline: 2px solid rgba(29, 78, 216, 0.25);
+      border-color: var(--primary);
+    }
+
+    /* Data Table */
+    .table-wrap {
+      overflow-x: auto;
+      max-height: 300px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.82rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.55rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    th {
+      background: #f8fafc;
+      font-weight: 600;
+      color: var(--muted);
+      position: sticky;
+      top: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="hero">
+      <div>
+        <h1>BI Intelligence Suite</h1>
+        <p>Interactive Business Analytics &amp; Groq-Powered AI Analyst</p>
+      </div>
+      <div class="hero-actions">
+        <span id="aiStatusPill" class="pill">Checking AI...</span>
+        <input type="file" id="fileInput" accept=".csv,.xlsx,.xls" hidden />
+        <button class="btn btn-primary" onclick="document.getElementById('fileInput').click()">
+          Upload CSV / Excel
+        </button>
+        <button class="btn btn-secondary" id="sampleBtn" onclick="loadSampleData()">
+          Load Sample Data
+        </button>
+        <button class="btn btn-secondary" id="downloadBtn" onclick="downloadCSV()" disabled>
+          Export CSV
+        </button>
+      </div>
+    </header>
+
+    <div id="statusBanner" class="banner"></div>
+
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Total Revenue</div>
+        <div class="kpi-value" id="kpiRevenue">—</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Total Profit</div>
+        <div class="kpi-value" id="kpiProfit">—</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Units Sold</div>
+        <div class="kpi-value" id="kpiUnits">—</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Profit Margin</div>
+        <div class="kpi-value" id="kpiMargin">—</div>
+      </div>
+    </section>
+
+    <div class="main-grid">
+      <div>
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Revenue by Category</h2>
+            <span id="datasetLabel" style="font-size:0.8rem;color:var(--muted);">No dataset loaded</span>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="categoryChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Sales &amp; Profit Trend Over Time</h2>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="trendChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Processed Data Preview</h2>
+          </div>
+          <div class="table-wrap" id="tableWrap">
+            <p style="color:var(--muted);font-size:0.85rem;">Upload a CSV/Excel file or click "Load Sample Data" to inspect rows.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="card chat-box">
+        <div class="card-header">
+          <h2 class="card-title">AI Business Analyst</h2>
+        </div>
+        <div class="chat-messages" id="chatMessages">
+          <div class="msg assistant">Hello! Load the sample dataset or upload your own CSV/Excel file, then ask me anything about revenue, profit margins, top categories, or trends.</div>
+        </div>
+        <div class="quick-prompts">
+          <button class="chip" onclick="usePrompt('What is the overall profit margin and total revenue?')">Overall margin</button>
+          <button class="chip" onclick="usePrompt('Which category generates the highest revenue?')">Top category</button>
+          <button class="chip" onclick="usePrompt('Summarize key insights and recommendations from this data.')">Executive summary</button>
+        </div>
+        <form class="chat-form" onsubmit="sendChat(event)">
+          <input type="text" id="chatInput" class="chat-input" placeholder="Ask a question about your data..." required />
+          <button type="submit" class="btn btn-primary" id="sendBtn">Send</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let activeSummary = "";
+    let activeRows = [];
+    let activeFilename = "processed_data.csv";
+    let categoryChartInstance = null;
+    let trendChartInstance = null;
+
+    const fmtCurrency = (v) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(v || 0);
+    const fmtNumber = (v) => new Intl.NumberFormat("en-US").format(v || 0);
+
+    function showBanner(msg, type = "info") {
+      const el = document.getElementById("statusBanner");
+      el.textContent = msg;
+      el.className = `banner show ${type}`;
+    }
+
+    function hideBanner() {
+      document.getElementById("statusBanner").className = "banner";
+    }
+
+    async function checkHealth() {
+      const pill = document.getElementById("aiStatusPill");
+      try {
+        const res = await fetch("/api/health");
+        const data = await res.json();
+        if (data.ai_connected) {
+          pill.textContent = `Groq Ready (${data.model})`;
+          pill.className = "pill ok";
+        } else {
+          pill.textContent = "GROQ_API_KEY Missing";
+          pill.className = "pill warn";
+        }
+      } catch {
+        pill.textContent = "API Offline";
+        pill.className = "pill warn";
+      }
+    }
+
+    function renderDataset(payload) {
+      hideBanner();
+      activeSummary = payload.data_summary || "";
+      activeRows = payload.data || [];
+      activeFilename = payload.filename || "processed_data.csv";
+
+      document.getElementById("datasetLabel").textContent = `${activeFilename} (${payload.rows} rows)`;
+      document.getElementById("downloadBtn").disabled = activeRows.length === 0;
+
+      const k = payload.kpis || {};
+      document.getElementById("kpiRevenue").textContent = fmtCurrency(k.total_revenue);
+      document.getElementById("kpiProfit").textContent = fmtCurrency(k.total_profit);
+      document.getElementById("kpiUnits").textContent = fmtNumber(k.units_sold);
+      document.getElementById("kpiMargin").textContent = `${(k.profit_margin ?? 0).toFixed(1)}%`;
+
+      renderCharts(payload.charts || {});
+      renderTable(activeRows);
+    }
+
+    function renderCharts(charts) {
+      const catData = charts.revenue_by_category || [];
+      const trendData = charts.sales_trend || [];
+
+      if (categoryChartInstance) categoryChartInstance.destroy();
+      categoryChartInstance = new Chart(document.getElementById("categoryChart"), {
+        type: "bar",
+        data: {
+          labels: catData.map((d) => d.category),
+          datasets: [{
+            label: "Revenue ($)",
+            data: catData.map((d) => d.revenue),
+            backgroundColor: ["#1d4ed8", "#0ea5e9", "#0d9488", "#6366f1", "#f59e0b", "#64748b"],
+            borderRadius: 6,
+          }],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true } },
+        },
+      });
+
+      if (trendChartInstance) trendChartInstance.destroy();
+      trendChartInstance = new Chart(document.getElementById("trendChart"), {
+        type: "line",
+        data: {
+          labels: trendData.map((d) => d.period),
+          datasets: [
+            {
+              label: "Revenue ($)",
+              data: trendData.map((d) => d.revenue),
+              borderColor: "#1d4ed8",
+              backgroundColor: "rgba(29, 78, 216, 0.1)",
+              fill: true,
+              tension: 0.3,
+            },
+            {
+              label: "Profit ($)",
+              data: trendData.map((d) => d.profit),
+              borderColor: "#0d9488",
+              backgroundColor: "rgba(13, 148, 136, 0.08)",
+              fill: true,
+              tension: 0.3,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { y: { beginAtZero: true } },
+        },
+      });
+    }
+
+    function renderTable(rows) {
+      const wrap = document.getElementById("tableWrap");
+      if (!rows.length) {
+        wrap.innerHTML = '<p style="color:var(--muted);font-size:0.85rem;">No rows to display.</p>';
+        return;
+      }
+      const cols = Object.keys(rows[0]);
+      const preview = rows.slice(0, 15);
+      let html = "<table><thead><tr>" + cols.map((c) => `<th>${c}</th>`).join("") + "</tr></thead><tbody>";
+      for (const row of preview) {
+        html += "<tr>" + cols.map((c) => `<td>${row[c] ?? ""}</td>`).join("") + "</tr>";
+      }
+      html += "</tbody></table>";
+      wrap.innerHTML = html;
+    }
+
+    async function loadSampleData() {
+      try {
+        const res = await fetch("/api/sample");
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Failed to load sample data");
+        renderDataset(data);
+      } catch (err) {
+        showBanner(err.message, "error");
+      }
+    }
+
+    document.getElementById("fileInput").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const formData = new FormData();
+      formData.append("file", file);
+      showBanner(`Processing ${file.name}...`, "info");
+      try {
+        const res = await fetch("/api/upload", { method: "POST", body: formData });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Upload failed");
+        renderDataset(data);
+      } catch (err) {
+        showBanner(err.message, "error");
+      } finally {
+        e.target.value = "";
+      }
+    });
+
+    function downloadCSV() {
+      if (!activeRows.length) return;
+      const cols = Object.keys(activeRows[0]);
+      const csvLines = [
+        cols.join(","),
+        ...activeRows.map((row) =>
+          cols.map((c) => `"${String(row[c] ?? "").replace(/"/g, '""')}"`).join(",")
+        ),
+      ];
+      const blob = new Blob([csvLines.join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = activeFilename.replace(/\.[^.]+$/, "") + "_processed.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function appendMessage(text, role) {
+      const box = document.getElementById("chatMessages");
+      const div = document.createElement("div");
+      div.className = `msg ${role}`;
+      div.textContent = text;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function usePrompt(text) {
+      document.getElementById("chatInput").value = text;
+      document.getElementById("chatInput").focus();
+    }
+
+    async function sendChat(e) {
+      e.preventDefault();
+      const input = document.getElementById("chatInput");
+      const btn = document.getElementById("sendBtn");
+      const question = input.value.trim();
+      if (!question) return;
+
+      appendMessage(question, "user");
+      input.value = "";
+      btn.disabled = true;
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question, data_summary: activeSummary }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Chat request failed");
+        appendMessage(data.answer, "assistant");
+      } catch (err) {
+        appendMessage(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    checkHealth();
+    loadSampleData();
+  </script>
+</body>
+</html>

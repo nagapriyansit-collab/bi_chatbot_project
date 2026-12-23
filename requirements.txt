@@ -1,9 +1,5 @@
-streamlit
 fastapi
-uvicorn[standard]
-python-multipart
+groq
 pandas
-numpy
-plotly
 openpyxl
-requests
+python-multipart
