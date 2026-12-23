@@ -20,85 +20,83 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        api_key = os.environ.get("GROQ_API_KEY", "").strip()
-        if not api_key:
-            self._send_json(
-                400,
-                {
-                    "error": (
-                        "GROQ_API_KEY is missing. Add GROQ_API_KEY in Vercel "
-                        "Project Settings -> Environment Variables and redeploy."
-                    )
-                },
-            )
-            return
-
         try:
-            content_length = int(self.headers.get("Content-Length", "0"))
-            raw_body = self.rfile.read(content_length) if content_length > 0 else b"{}"
-            data = json.loads(raw_body.decode("utf-8"))
-        except Exception:
-            self._send_json(400, {"error": "Invalid JSON request body."})
-            return
-
-        question = str(data.get("question", "")).strip()
-        summary = str(data.get("summary", data.get("data_summary", ""))).strip()
-        if not question:
-            self._send_json(400, {"error": "Please enter a question."})
-            return
-
-        prompt = (
-            "You are an accurate Business Intelligence Analyst.\n"
-            "Answer the user's question using only the business data summary below.\n"
-            "Do not invent values, figures, products, categories, or trends.\n\n"
-            f"BUSINESS DATA SUMMARY:\n{summary or 'No business data summary provided.'}\n\n"
-            f"USER QUESTION:\n{question}"
-        )
-
-        req_payload = json.dumps(
-            {
-                "model": GROQ_MODEL,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": "You are a helpful, accurate Business Intelligence Analyst.",
-                    },
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.2,
-                "max_tokens": 1024,
-            }
-        ).encode("utf-8")
-
-        req = urllib.request.Request(
-            GROQ_URL,
-            data=req_payload,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "User-Agent": "bi-chatbot-vercel/1.0",
-            },
-            method="POST",
-        )
-
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                resp_data = json.loads(resp.read().decode("utf-8"))
-                answer = (
-                    resp_data.get("choices", [{}])[0]
-                    .get("message", {})
-                    .get("content", "")
-                    .strip()
+            api_key = os.environ.get("GROQ_API_KEY", "").strip()
+            if not api_key:
+                self._send_json(
+                    400,
+                    {"detail": "GROQ_API_KEY is not set in Vercel Environment Variables."},
                 )
-                if not answer:
-                    self._send_json(502, {"error": "Groq returned an empty response."})
-                    return
-                self._send_json(200, {"answer": answer})
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="ignore")
-            self._send_json(
-                502,
-                {"error": f"Groq API error ({exc.code}): {err_body[:200]}"},
+                return
+
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+                raw_body = self.rfile.read(content_length) if content_length > 0 else b"{}"
+                data = json.loads(raw_body.decode("utf-8"))
+            except Exception:
+                self._send_json(400, {"detail": "Invalid JSON request body."})
+                return
+
+            question = str(data.get("question", "")).strip()
+            summary = str(data.get("summary", data.get("data_summary", ""))).strip()
+            if not question:
+                self._send_json(400, {"detail": "Please enter a question."})
+                return
+
+            prompt = (
+                "You are an accurate Business Intelligence Analyst.\n"
+                "Answer the user's question using only the business data summary below.\n"
+                "Do not invent values, figures, products, categories, or trends.\n\n"
+                f"BUSINESS DATA SUMMARY:\n{summary or 'No business data summary provided.'}\n\n"
+                f"USER QUESTION:\n{question}"
             )
-        except Exception as exc:
-            self._send_json(502, {"error": f"Failed to reach Groq API: {exc}"})
+
+            req_payload = json.dumps(
+                {
+                    "model": GROQ_MODEL,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "You are a helpful, accurate Business Intelligence Analyst.",
+                        },
+                        {"role": "user", "content": prompt},
+                    ],
+                    "temperature": 0.2,
+                    "max_tokens": 1024,
+                }
+            ).encode("utf-8")
+
+            req = urllib.request.Request(
+                GROQ_URL,
+                data=req_payload,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "bi-chatbot-vercel/1.0",
+                },
+                method="POST",
+            )
+
+            try:
+                with urllib.request.urlopen(req, timeout=25) as resp:
+                    resp_data = json.loads(resp.read().decode("utf-8"))
+                    answer = (
+                        resp_data.get("choices", [{}])[0]
+                        .get("message", {})
+                        .get("content", "")
+                        .strip()
+                    )
+                    if not answer:
+                        self._send_json(502, {"detail": "Groq returned an empty response."})
+                        return
+                    self._send_json(200, {"answer": answer})
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")
+                self._send_json(
+                    502,
+                    {"detail": f"Groq API error ({exc.code}): {err_body[:300]}"},
+                )
+            except Exception as exc:
+                self._send_json(502, {"detail": f"Failed to reach Groq API: {exc}"})
+        except BaseException as exc:
+            self._send_json(500, {"detail": f"{type(exc).__name__}: {exc}"})
